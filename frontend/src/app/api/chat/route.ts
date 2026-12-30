@@ -39,6 +39,13 @@ export async function POST(request: Request) {
 
   const ollamaUrl = process.env.OLLAMA_URL ?? "http://127.0.0.1:11434";
   const model = process.env.OLLAMA_MODEL ?? "qwen2.5:3b";
+  const structuredPrompt = {
+    role: "system" as const,
+    content:
+      "Be clear and concise. Format answers for readability: start with a short direct summary, " +
+      "use clear Markdown headings for multiple ideas, bullet points for lists, numbered steps " +
+      "for procedures, short paragraphs, and bold important terms. Do not return one dense paragraph.",
+  };
 
   try {
     const response = await fetch(`${ollamaUrl}/api/chat`, {
@@ -46,7 +53,7 @@ export async function POST(request: Request) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         model,
-        messages,
+        messages: [structuredPrompt, ...messages],
         stream: false,
       }),
       signal: AbortSignal.timeout(120_000),

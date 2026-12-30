@@ -15,7 +15,7 @@ import {
   UploadCloud,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 type ChatMessage = {
   id: string;
@@ -98,6 +98,76 @@ const saveChat = async (pdfId: string, messages: ChatMessage[]) => {
   const transaction = database.transaction(chatStoreName, "readwrite");
   transaction.objectStore(chatStoreName).put({ pdfId, messages });
 };
+
+function InlineText({ text }: { text: string }) {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  return (
+    <>
+      {parts.map((part, index) => {
+        if (part.startsWith("**") && part.endsWith("**")) {
+          return <strong key={index}>{part.slice(2, -2)}</strong>;
+        }
+        return <span key={index}>{part}</span>;
+      })}
+    </>
+  );
+}
+
+function RichText({ text }: { text: string }) {
+  const lines = text.replace(/\r/g, "").split("\n");
+  const elements: ReactNode[] = [];
+
+  lines.forEach((line, index) => {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      return;
+    }
+
+    const heading = trimmed.match(/^#{1,3}\s+(.+)$/);
+    if (heading) {
+      elements.push(
+        <h3 key={`heading-${index}`} className="mt-3 mb-1 font-bold text-slate-900 first:mt-0">
+          <InlineText text={heading[1]} />
+        </h3>
+      );
+      return;
+    }
+
+    const bullet = trimmed.match(/^[-*]\s+(.+)$/);
+    if (bullet) {
+      elements.push(
+        <div key={`bullet-${index}`} className="flex gap-2">
+          <span className="mt-[0.55em] size-1.5 shrink-0 rounded-full bg-indigo-500" />
+          <span>
+            <InlineText text={bullet[1]} />
+          </span>
+        </div>
+      );
+      return;
+    }
+
+    const numbered = trimmed.match(/^(\d+)[.)]\s+(.+)$/);
+    if (numbered) {
+      elements.push(
+        <div key={`number-${index}`} className="flex gap-2">
+          <span className="font-semibold text-indigo-700">{numbered[1]}.</span>
+          <span>
+            <InlineText text={numbered[2]} />
+          </span>
+        </div>
+      );
+      return;
+    }
+
+    elements.push(
+      <p key={`paragraph-${index}`} className="mb-2 last:mb-0">
+        <InlineText text={trimmed} />
+      </p>
+    );
+  });
+
+  return <div className="space-y-1">{elements}</div>;
+}
 
 export default function Home() {
   const [uploadedPdfs, setUploadedPdfs] = useState<UploadedPdf[]>([]);
@@ -613,7 +683,11 @@ export default function Home() {
                           : "bg-indigo-50 text-slate-700"
                       }`}
                     >
-                      {message.text}
+                      {message.role === "assistant" ? (
+                        <RichText text={message.text} />
+                      ) : (
+                        message.text
+                      )}
                     </div>
                   ))
                 )}
@@ -812,7 +886,11 @@ export default function Home() {
                           : "bg-white text-slate-700 shadow-sm"
                       }`}
                     >
-                      {message.text}
+                      {message.role === "assistant" ? (
+                        <RichText text={message.text} />
+                      ) : (
+                        message.text
+                      )}
                     </div>
                   ))
                 )}

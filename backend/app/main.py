@@ -278,7 +278,13 @@ def chat_with_document(
     system_prompt = (
         "You are a document intelligence assistant. Answer only from the supplied "
         "document context. If the answer is not present, clearly say that it is not "
-        "present in the document. Cite the relevant section in a concise way."
+        "present in the document. Cite the relevant section in a concise way.\n\n"
+        "Format every answer for readability:\n"
+        "- Start with a short direct summary.\n"
+        "- Use clear Markdown headings when there are multiple ideas.\n"
+        "- Use bullet points for lists and numbered steps for procedures.\n"
+        "- Keep paragraphs short and bold important terms.\n"
+        "- Do not return one dense paragraph."
     )
     if context:
         system_prompt += f"\n\nDOCUMENT CONTEXT:\n{context}"
