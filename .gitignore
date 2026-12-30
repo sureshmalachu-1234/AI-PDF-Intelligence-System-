@@ -12,6 +12,17 @@ frontend/coverage/
 # Environment files
 frontend/.env*
 
+# Python backend
+backend/.venv/
+backend/__pycache__/
+backend/**/__pycache__/
+backend/.pytest_cache/
+backend/pdf_intelligence.db
+backend/uploads/
+backend/.env
+backend/.env.*
+!backend/.env.example
+
 # Logs
 *.log
 

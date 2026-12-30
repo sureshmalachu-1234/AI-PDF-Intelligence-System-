@@ -1,0 +1,888 @@
+"use client";
+
+import { Button } from "@/components/ui/button";
+import {
+  ArrowRight,
+  Bot,
+  Eye,
+  FileText,
+  Menu,
+  MessageCircle,
+  Paperclip,
+  Send,
+  Sparkles,
+  Trash2,
+  UploadCloud,
+  X,
+} from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+
+type ChatMessage = {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+};
+
+type UploadedPdf = {
+  id: string;
+  backendId?: string;
+  file: File;
+  url: string;
+  uploadedAt: string;
+};
+
+const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8000";
+
+const databaseName = "pdf-intelligence-library";
+const pdfStoreName = "documents";
+const chatStoreName = "chats";
+
+const openLibraryDatabase = () =>
+  new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open(databaseName, 1);
+    request.onupgradeneeded = () => {
+      const database = request.result;
+      if (!database.objectStoreNames.contains(pdfStoreName)) {
+        database.createObjectStore(pdfStoreName, { keyPath: "id" });
+      }
+      if (!database.objectStoreNames.contains(chatStoreName)) {
+        database.createObjectStore(chatStoreName, { keyPath: "pdfId" });
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+
+const loadLibrary = async () => {
+  const database = await openLibraryDatabase();
+  return new Promise<UploadedPdf[]>((resolve, reject) => {
+    const transaction = database.transaction(pdfStoreName, "readonly");
+    const request = transaction.objectStore(pdfStoreName).getAll();
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+};
+
+const loadChats = async () => {
+  const database = await openLibraryDatabase();
+  return new Promise<Record<string, ChatMessage[]>>((resolve, reject) => {
+    const transaction = database.transaction(chatStoreName, "readonly");
+    const request = transaction.objectStore(chatStoreName).getAll();
+    request.onsuccess = () => {
+      const chats: Record<string, ChatMessage[]> = {};
+      for (const item of request.result) chats[item.pdfId] = item.messages;
+      resolve(chats);
+    };
+    request.onerror = () => reject(request.error);
+  });
+};
+
+const savePdf = async (pdf: UploadedPdf) => {
+  const database = await openLibraryDatabase();
+  const transaction = database.transaction(pdfStoreName, "readwrite");
+  transaction.objectStore(pdfStoreName).put(pdf);
+};
+
+const deletePdf = async (id: string) => {
+  const database = await openLibraryDatabase();
+  const transaction = database.transaction(
+    [pdfStoreName, chatStoreName],
+    "readwrite"
+  );
+  transaction.objectStore(pdfStoreName).delete(id);
+  transaction.objectStore(chatStoreName).delete(id);
+};
+
+const saveChat = async (pdfId: string, messages: ChatMessage[]) => {
+  const database = await openLibraryDatabase();
+  const transaction = database.transaction(chatStoreName, "readwrite");
+  transaction.objectStore(chatStoreName).put({ pdfId, messages });
+};
+
+export default function Home() {
+  const [uploadedPdfs, setUploadedPdfs] = useState<UploadedPdf[]>([]);
+  const [selectedPdfId, setSelectedPdfId] = useState("");
+  const [pdfMessages, setPdfMessages] = useState<Record<string, ChatMessage[]>>({});
+  const [pdfQuestion, setPdfQuestion] = useState("");
+  const [generalMessages, setGeneralMessages] = useState<ChatMessage[]>([]);
+  const [generalQuestion, setGeneralQuestion] = useState("");
+  const [isGeneralLoading, setIsGeneralLoading] = useState(false);
+  const [generalError, setGeneralError] = useState("");
+  const [isDragging, setIsDragging] = useState(false);
+  const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const [isLibraryLoaded, setIsLibraryLoaded] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const pdfsRef = useRef<UploadedPdf[]>([]);
+
+  const selectedPdf =
+    uploadedPdfs.find((pdf) => pdf.id === selectedPdfId) ?? uploadedPdfs[0] ?? null;
+
+  useEffect(() => {
+    pdfsRef.current = uploadedPdfs;
+  }, [uploadedPdfs]);
+
+  useEffect(() => {
+    const restoreLibrary = async () => {
+      try {
+        const [storedPdfs, storedChats] = await Promise.all([
+          loadLibrary(),
+          loadChats(),
+        ]);
+        const restoredPdfs = storedPdfs
+          .map((pdf) => ({
+            ...pdf,
+            url: URL.createObjectURL(pdf.file),
+          }))
+          .sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt));
+        setUploadedPdfs(restoredPdfs);
+        setPdfMessages(storedChats);
+        setSelectedPdfId(restoredPdfs[0]?.id ?? "");
+      } catch {
+        setGeneralError("Your saved library could not be loaded.");
+      } finally {
+        setIsLibraryLoaded(true);
+      }
+    };
+    void restoreLibrary();
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      pdfsRef.current.forEach((pdf) => URL.revokeObjectURL(pdf.url));
+    };
+  }, []);
+
+  const selectFile = async (file?: File) => {
+    if (!file) return;
+    if (file.type !== "application/pdf") {
+      alert("Please choose a PDF file.");
+      return;
+    }
+    if (file.size > 25 * 1024 * 1024) {
+      alert("Please choose a PDF smaller than 25 MB.");
+      return;
+    }
+
+    const pdf: UploadedPdf = {
+      id: `${file.name}-${file.lastModified}-${crypto.randomUUID()}`,
+      file,
+      url: URL.createObjectURL(file),
+      uploadedAt: new Intl.DateTimeFormat("en", {
+        hour: "numeric",
+        minute: "2-digit",
+      }).format(new Date()),
+    };
+
+    setUploadedPdfs((current) => [pdf, ...current]);
+    setSelectedPdfId(pdf.id);
+    void savePdf(pdf);
+
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const response = await fetch(`${apiUrl}/api/documents`, {
+        method: "POST",
+        body: form,
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.detail ?? "The PDF could not be uploaded.");
+      }
+
+      setUploadedPdfs((current) =>
+        current.map((item) => {
+          if (item.id !== pdf.id) return item;
+          const updated = { ...item, backendId: data.id };
+          void savePdf(updated);
+          return updated;
+        })
+      );
+    } catch (error) {
+      setGeneralError(
+        error instanceof Error ? error.message : "The PDF could not be uploaded."
+      );
+    }
+  };
+
+  const removePdf = (id: string) => {
+    const pdf = uploadedPdfs.find((item) => item.id === id);
+    if (pdf) URL.revokeObjectURL(pdf.url);
+
+    const remaining = uploadedPdfs.filter((item) => item.id !== id);
+    setUploadedPdfs(remaining);
+    if (selectedPdfId === id) setSelectedPdfId(remaining[0]?.id ?? "");
+    setPdfMessages((current) => {
+      const updated = { ...current };
+      delete updated[id];
+      return updated;
+    });
+    void deletePdf(id);
+    if (pdf?.backendId) {
+      void fetch(`${apiUrl}/api/documents/${pdf.backendId}`, {
+        method: "DELETE",
+      }).catch(() => undefined);
+    }
+  };
+
+  const submitPdfQuestion = async () => {
+    const text = pdfQuestion.trim();
+    if (!text || !selectedPdf) return;
+
+    const userMessage: ChatMessage = {
+      id: crypto.randomUUID(),
+      role: "user",
+      text,
+    };
+    setPdfMessages((current) => {
+      const messages = [...(current[selectedPdf.id] ?? []), userMessage];
+      void saveChat(selectedPdf.id, messages);
+      return { ...current, [selectedPdf.id]: messages };
+    });
+    setPdfQuestion("");
+
+    if (!selectedPdf.backendId) {
+      setPdfMessages((current) => ({
+        ...current,
+        [selectedPdf.id]: [
+          ...(current[selectedPdf.id] ?? []),
+          {
+            id: crypto.randomUUID(),
+            role: "assistant",
+            text: "The PDF is still being processed. Please wait a moment and try again.",
+          },
+        ],
+      }));
+      return;
+    }
+
+    try {
+      const response = await fetch(
+        `${apiUrl}/api/documents/${selectedPdf.backendId}/chat`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ question: text }),
+        }
+      );
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.detail ?? "The document chat request failed.");
+      }
+
+      setPdfMessages((current) => {
+        const messages = [
+          ...(current[selectedPdf.id] ?? []),
+          {
+            id: crypto.randomUUID(),
+            role: "assistant" as const,
+            text: data.answer,
+          },
+        ];
+        void saveChat(selectedPdf.id, messages);
+        return { ...current, [selectedPdf.id]: messages };
+      });
+    } catch (error) {
+      setPdfMessages((current) => {
+        const messages = [
+          ...(current[selectedPdf.id] ?? []),
+          {
+            id: crypto.randomUUID(),
+            role: "assistant" as const,
+            text:
+              error instanceof Error
+                ? error.message
+                : "The document chat request failed.",
+          },
+        ];
+        void saveChat(selectedPdf.id, messages);
+        return { ...current, [selectedPdf.id]: messages };
+      });
+    }
+  };
+
+  const submitGeneralQuestion = async () => {
+    const text = generalQuestion.trim();
+    if (!text || isGeneralLoading) return;
+
+    const userMessage: ChatMessage = {
+      id: crypto.randomUUID(),
+      role: "user",
+      text,
+    };
+    const messages = [...generalMessages, userMessage];
+    setGeneralMessages(messages);
+    setGeneralQuestion("");
+    setGeneralError("");
+    setIsGeneralLoading(true);
+
+    try {
+      const response = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          messages: messages.map(({ role, text: messageText }) => ({
+            role,
+            content: messageText,
+          })),
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error ?? "The chat request failed.");
+
+      setGeneralMessages((current) => [
+        ...current,
+        { id: crypto.randomUUID(), role: "assistant", text: data.answer },
+      ]);
+    } catch (error) {
+      setGeneralError(
+        error instanceof Error ? error.message : "The chat request failed."
+      );
+    } finally {
+      setIsGeneralLoading(false);
+    }
+  };
+
+  const formatSize = (bytes: number) =>
+    bytes < 1024 * 1024
+      ? `${Math.max(1, Math.round(bytes / 1024))} KB`
+      : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+
+  const currentPdfMessages = selectedPdf
+    ? pdfMessages[selectedPdf.id] ?? []
+    : [];
+
+  return (
+    <main className="min-h-screen bg-[#f4f7ff] text-slate-950">
+      <header className="sticky top-0 z-40 border-b border-indigo-100/80 bg-white/85 backdrop-blur-xl">
+        <div className="mx-auto flex h-18 max-w-[1440px] items-center justify-between px-5 sm:px-8">
+          <a href="#" className="flex items-center gap-3">
+            <span className="grid size-10 place-items-center rounded-2xl bg-gradient-to-br from-indigo-600 to-violet-500 text-white shadow-lg shadow-indigo-200">
+              <Sparkles className="size-5" />
+            </span>
+            <span>
+              <span className="block text-[15px] font-bold tracking-tight">PDF Intelligence</span>
+              <span className="block text-[10px] font-medium uppercase tracking-[0.22em] text-indigo-500">
+                AI workspace
+              </span>
+            </span>
+          </a>
+
+          <nav className="hidden items-center gap-8 text-sm font-medium text-slate-600 md:flex">
+            <a href="#workspace" className="transition hover:text-indigo-600">Workspace</a>
+            <a href="#library" className="transition hover:text-indigo-600">Library</a>
+            <a href="#general-chat" className="transition hover:text-indigo-600">General chat</a>
+            <a href="#features" className="transition hover:text-indigo-600">Features</a>
+          </nav>
+
+          <div className="hidden md:block">
+            <Button
+              onClick={() => inputRef.current?.click()}
+              className="rounded-xl bg-indigo-600 px-5 text-white shadow-lg shadow-indigo-200 hover:bg-indigo-700"
+            >
+              <UploadCloud className="size-4" />
+              Upload PDF
+            </Button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setIsMenuOpen((open) => !open)}
+            className="grid size-10 place-items-center rounded-xl border border-indigo-100 bg-white text-slate-700 md:hidden"
+            aria-label="Toggle navigation"
+          >
+            {isMenuOpen ? <X className="size-5" /> : <Menu className="size-5" />}
+          </button>
+        </div>
+
+        {isMenuOpen && (
+          <nav className="border-t border-indigo-100 bg-white px-5 py-4 md:hidden">
+            <div className="flex flex-col gap-3 text-sm font-medium text-slate-700">
+              <a href="#workspace" onClick={() => setIsMenuOpen(false)}>Workspace</a>
+              <a href="#library" onClick={() => setIsMenuOpen(false)}>Library</a>
+              <a href="#general-chat" onClick={() => setIsMenuOpen(false)}>General chat</a>
+              <a href="#features" onClick={() => setIsMenuOpen(false)}>Features</a>
+            </div>
+          </nav>
+        )}
+      </header>
+
+      <section className="relative overflow-hidden">
+        <div className="absolute -left-32 top-12 size-80 rounded-full bg-indigo-200/40 blur-3xl" />
+        <div className="absolute right-0 top-0 size-96 rounded-full bg-cyan-200/30 blur-3xl" />
+        <div className="relative mx-auto max-w-[1440px] px-5 py-16 sm:px-8 lg:py-24">
+          <div className="mx-auto max-w-3xl text-center">
+            <div className="inline-flex items-center gap-2 rounded-full border border-indigo-200 bg-white/80 px-4 py-2 text-xs font-semibold text-indigo-700 shadow-sm">
+              <Sparkles className="size-3.5" />
+              Research at the speed of thought
+            </div>
+            <h1 className="mt-7 text-4xl font-bold tracking-[-0.04em] text-slate-950 sm:text-6xl">
+              Turn PDFs into
+              <span className="block bg-gradient-to-r from-indigo-600 via-violet-500 to-cyan-500 bg-clip-text text-transparent">
+                clear answers.
+              </span>
+            </h1>
+            <p className="mx-auto mt-6 max-w-2xl text-base leading-7 text-slate-600 sm:text-lg">
+              Upload a document, view it beside the conversation, and ask focused questions without leaving your workspace.
+            </p>
+            <div className="mt-8 flex flex-wrap justify-center gap-3">
+              <Button
+                onClick={() => inputRef.current?.click()}
+                className="h-11 rounded-xl bg-indigo-600 px-6 text-white shadow-xl shadow-indigo-200 hover:bg-indigo-700"
+              >
+                <UploadCloud className="size-4" />
+                Upload your PDF
+              </Button>
+              <a
+                href="#workspace"
+                className="inline-flex h-11 items-center gap-2 rounded-xl border border-indigo-200 bg-white px-6 text-sm font-semibold text-indigo-700 shadow-sm transition hover:border-indigo-300 hover:bg-indigo-50"
+              >
+                Open workspace
+                <ArrowRight className="size-4" />
+              </a>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="workspace" className="mx-auto max-w-[1440px] px-5 pb-20 sm:px-8">
+        <div className="overflow-hidden rounded-[28px] border border-indigo-100 bg-white shadow-2xl shadow-indigo-950/10">
+          <div className="flex items-center justify-between border-b border-indigo-100 px-5 py-4 sm:px-6">
+            <div>
+              <p className="text-sm font-bold text-slate-900">Document workspace</p>
+              <p className="mt-1 text-xs text-slate-500">Upload · preview · ask</p>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="hidden rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700 sm:inline-flex">
+                Local workspace
+              </span>
+              <Button
+                size="sm"
+                onClick={() => inputRef.current?.click()}
+                className="rounded-lg bg-indigo-600 text-white hover:bg-indigo-700"
+              >
+                <UploadCloud className="size-3.5" />
+                Upload
+              </Button>
+            </div>
+          </div>
+
+          <input
+            ref={inputRef}
+            type="file"
+            accept="application/pdf,.pdf"
+            className="hidden"
+            onChange={(event) => selectFile(event.target.files?.[0])}
+          />
+
+          <div className="grid min-h-[680px] lg:grid-cols-[230px_minmax(0,1fr)_340px]">
+            <aside className="border-b border-indigo-100 bg-indigo-50/40 p-4 lg:border-r lg:border-b-0">
+              <p className="px-2 text-[11px] font-bold uppercase tracking-[0.16em] text-indigo-500">
+                Documents
+              </p>
+              <div className="mt-3 space-y-2">
+                {uploadedPdfs.map((pdf) => (
+                  <button
+                    key={pdf.id}
+                    type="button"
+                    onClick={() => setSelectedPdfId(pdf.id)}
+                    className={`w-full rounded-2xl border p-3 text-left transition ${
+                      selectedPdf?.id === pdf.id
+                        ? "border-indigo-200 bg-white shadow-md shadow-indigo-100"
+                        : "border-transparent hover:border-indigo-100 hover:bg-white/70"
+                    }`}
+                  >
+                    <span className="flex items-start gap-3">
+                      <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-500 text-white">
+                        <FileText className="size-4" />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-xs font-semibold text-slate-800">
+                          {pdf.file.name}
+                        </span>
+                        <span className="mt-1 block text-[10px] text-slate-500">
+                          {formatSize(pdf.file.size)} · {pdf.uploadedAt}
+                        </span>
+                      </span>
+                      <span
+                        role="button"
+                        tabIndex={0}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          removePdf(pdf.id);
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter" || event.key === " ") {
+                            event.preventDefault();
+                            removePdf(pdf.id);
+                          }
+                        }}
+                        className="grid size-6 shrink-0 place-items-center rounded-lg text-slate-400 hover:bg-red-50 hover:text-red-500"
+                        aria-label={`Remove ${pdf.file.name}`}
+                      >
+                        <Trash2 className="size-3.5" />
+                      </span>
+                    </span>
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => inputRef.current?.click()}
+                onDragOver={(event) => {
+                  event.preventDefault();
+                  setIsDragging(true);
+                }}
+                onDragLeave={() => setIsDragging(false)}
+                onDrop={(event) => {
+                  event.preventDefault();
+                  setIsDragging(false);
+                  selectFile(event.dataTransfer.files?.[0]);
+                }}
+                className={`mt-4 flex w-full flex-col items-center rounded-2xl border-2 border-dashed px-3 py-5 text-center transition ${
+                  isDragging
+                    ? "border-indigo-500 bg-indigo-100"
+                    : "border-indigo-200 bg-white/60 hover:border-indigo-400 hover:bg-white"
+                }`}
+              >
+                <UploadCloud className="size-5 text-indigo-500" />
+                <span className="mt-2 text-xs font-semibold text-slate-700">
+                  Add another PDF
+                </span>
+                <span className="mt-1 text-[10px] text-slate-500">Up to 25 MB</span>
+              </button>
+            </aside>
+
+            <div className="min-w-0 bg-slate-100/70 p-4 sm:p-6">
+              {selectedPdf ? (
+                <iframe
+                  src={selectedPdf.url}
+                  title={`Preview of ${selectedPdf.file.name}`}
+                  className="h-[640px] w-full rounded-2xl border border-slate-200 bg-white shadow-sm"
+                />
+              ) : (
+                <div className="grid h-[640px] place-items-center rounded-2xl border border-dashed border-indigo-200 bg-white text-center">
+                  <div className="max-w-xs px-6">
+                    <span className="mx-auto grid size-16 place-items-center rounded-3xl bg-gradient-to-br from-indigo-100 to-violet-100 text-indigo-600">
+                      <FileText className="size-8" />
+                    </span>
+                    <p className="mt-5 font-bold text-slate-800">Your PDF preview appears here</p>
+                    <p className="mt-2 text-sm leading-6 text-slate-500">
+                      Upload a PDF to view it and start asking document-specific questions.
+                    </p>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <aside className="flex min-h-[680px] flex-col border-t border-indigo-100 bg-white lg:border-t-0 lg:border-l">
+              <div className="border-b border-indigo-100 px-5 py-4">
+                <div className="flex items-center gap-3">
+                  <span className="grid size-9 place-items-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-500 text-white">
+                    <Bot className="size-4" />
+                  </span>
+                  <div>
+                    <p className="text-sm font-bold">Document chat</p>
+                    <p className="text-[11px] text-slate-500">
+                      {selectedPdf ? selectedPdf.file.name : "Upload a PDF to begin"}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex-1 space-y-3 overflow-y-auto p-4">
+                {currentPdfMessages.length === 0 ? (
+                  <div className="grid h-full place-items-center text-center">
+                    <div className="max-w-[220px]">
+                      <span className="mx-auto grid size-12 place-items-center rounded-2xl bg-indigo-50 text-indigo-600">
+                        <MessageCircle className="size-5" />
+                      </span>
+                      <p className="mt-4 text-sm font-bold">Ask about your document</p>
+                      <p className="mt-2 text-xs leading-5 text-slate-500">
+                        Try “What is the main idea?” or “Summarize the key findings.”
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  currentPdfMessages.map((message) => (
+                    <div
+                      key={message.id}
+                      className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 text-xs leading-5 ${
+                        message.role === "user"
+                          ? "ml-auto bg-indigo-600 text-white"
+                          : "bg-indigo-50 text-slate-700"
+                      }`}
+                    >
+                      {message.text}
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <form
+                className="border-t border-indigo-100 p-4"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  submitPdfQuestion();
+                }}
+              >
+                <div className="flex items-end gap-2 rounded-2xl border border-indigo-100 bg-indigo-50/50 p-2 focus-within:border-indigo-400 focus-within:ring-4 focus-within:ring-indigo-100">
+                  <textarea
+                    value={pdfQuestion}
+                    onChange={(event) => setPdfQuestion(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" && !event.shiftKey) {
+                        event.preventDefault();
+                        submitPdfQuestion();
+                      }
+                    }}
+                    rows={2}
+                    placeholder={selectedPdf ? "Ask about this PDF…" : "Upload a PDF first"}
+                    disabled={!selectedPdf}
+                    className="min-h-10 min-w-0 flex-1 resize-none bg-transparent px-2 py-2 text-xs outline-none placeholder:text-slate-400"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!pdfQuestion.trim() || !selectedPdf}
+                    className="grid size-9 shrink-0 place-items-center rounded-xl bg-indigo-600 text-white shadow-lg shadow-indigo-200 disabled:opacity-40"
+                    aria-label="Send PDF question"
+                  >
+                    <Send className="size-4" />
+                  </button>
+                </div>
+              </form>
+            </aside>
+          </div>
+        </div>
+      </section>
+
+      <section id="library" className="border-y border-indigo-100 bg-white">
+        <div className="mx-auto max-w-[1440px] px-5 py-20 sm:px-8">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+            <div>
+              <p className="text-xs font-bold uppercase tracking-[0.18em] text-indigo-500">
+                Library history
+              </p>
+              <h2 className="mt-3 text-3xl font-bold tracking-tight">
+                Your uploaded documents
+              </h2>
+              <p className="mt-2 text-sm text-slate-500">
+                Previous PDFs and their chat history are saved on this device.
+              </p>
+            </div>
+            <Button
+              onClick={() => inputRef.current?.click()}
+              className="w-fit rounded-xl bg-indigo-600 px-5 text-white hover:bg-indigo-700"
+            >
+              <UploadCloud className="size-4" />
+              Upload another
+            </Button>
+          </div>
+
+          {!isLibraryLoaded ? (
+            <div className="mt-8 rounded-3xl border border-indigo-100 bg-indigo-50/40 p-8 text-sm text-slate-500">
+              Loading your library…
+            </div>
+          ) : uploadedPdfs.length === 0 ? (
+            <div className="mt-8 grid min-h-64 place-items-center rounded-3xl border-2 border-dashed border-indigo-200 bg-indigo-50/40 text-center">
+              <div className="max-w-sm px-6">
+                <span className="mx-auto grid size-14 place-items-center rounded-2xl bg-white text-indigo-600 shadow-sm">
+                  <FileText className="size-6" />
+                </span>
+                <p className="mt-4 font-bold">No documents in your library yet</p>
+                <p className="mt-2 text-sm leading-6 text-slate-500">
+                  Upload a PDF and it will remain here for your next visit.
+                </p>
+              </div>
+            </div>
+          ) : (
+            <div className="mt-8 grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
+              {uploadedPdfs.map((pdf) => {
+                const messageCount = pdfMessages[pdf.id]?.length ?? 0;
+                return (
+                  <article
+                    key={pdf.id}
+                    className={`rounded-3xl border p-5 transition ${
+                      selectedPdf?.id === pdf.id
+                        ? "border-indigo-300 bg-indigo-50/60 shadow-lg shadow-indigo-100"
+                        : "border-indigo-100 bg-white hover:-translate-y-1 hover:border-indigo-200 hover:shadow-xl hover:shadow-indigo-100"
+                    }`}
+                  >
+                    <div className="flex items-start gap-4">
+                      <span className="grid size-12 shrink-0 place-items-center rounded-2xl bg-gradient-to-br from-indigo-500 to-violet-500 text-white shadow-lg shadow-indigo-200">
+                        <FileText className="size-5" />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <h3 className="truncate text-sm font-bold" title={pdf.file.name}>
+                          {pdf.file.name}
+                        </h3>
+                        <p className="mt-1 text-xs text-slate-500">
+                          {formatSize(pdf.file.size)} · {pdf.uploadedAt}
+                        </p>
+                        <p className="mt-2 text-xs font-medium text-indigo-600">
+                          {messageCount === 0
+                            ? "No chat history yet"
+                            : `${messageCount} chat ${messageCount === 1 ? "message" : "messages"}`}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="mt-5 flex gap-2">
+                      <Button
+                        onClick={() => {
+                          setSelectedPdfId(pdf.id);
+                          document
+                            .getElementById("workspace")
+                            ?.scrollIntoView({ behavior: "smooth" });
+                        }}
+                        className="flex-1 rounded-xl bg-indigo-600 text-white hover:bg-indigo-700"
+                      >
+                        <Eye className="size-4" />
+                        View
+                      </Button>
+                      <Button
+                        variant="outline"
+                        onClick={() => removePdf(pdf.id)}
+                        className="rounded-xl border-red-200 text-red-600 hover:bg-red-50 hover:text-red-700"
+                        aria-label={`Delete ${pdf.file.name}`}
+                      >
+                        <Trash2 className="size-4" />
+                        Delete
+                      </Button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </section>
+
+      <section id="general-chat" className="border-y border-indigo-100 bg-white">
+        <div className="mx-auto max-w-[1440px] px-5 py-20 sm:px-8">
+          <div className="grid items-start gap-10 lg:grid-cols-[0.72fr_1.28fr]">
+            <div>
+              <p className="text-xs font-bold uppercase tracking-[0.18em] text-indigo-500">General assistant</p>
+              <h2 className="mt-4 text-3xl font-bold tracking-tight sm:text-4xl">Ask anything, without a PDF.</h2>
+              <p className="mt-4 max-w-md text-sm leading-7 text-slate-600">
+                Use the local AI assistant for explanations, ideas, summaries, and everyday questions.
+              </p>
+              <div className="mt-8 grid gap-3 sm:grid-cols-2 lg:grid-cols-1">
+                {["Explain a complex topic", "Brainstorm ideas", "Improve my writing", "Plan a study session"].map((item) => (
+                  <div key={item} className="flex items-center gap-3 rounded-2xl border border-indigo-100 bg-indigo-50/50 px-4 py-3 text-sm font-medium text-slate-700">
+                    <Sparkles className="size-4 text-indigo-500" />
+                    {item}
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="overflow-hidden rounded-[28px] border border-indigo-100 bg-white shadow-xl shadow-indigo-950/10">
+              <div className="flex items-center justify-between border-b border-indigo-100 px-5 py-4">
+                <div className="flex items-center gap-3">
+                  <span className="grid size-9 place-items-center rounded-xl bg-gradient-to-br from-cyan-500 to-indigo-600 text-white">
+                    <Bot className="size-4" />
+                  </span>
+                  <div>
+                    <p className="text-sm font-bold">AI assistant</p>
+                    <p className="text-[11px] text-emerald-600">Local model ready</p>
+                  </div>
+                </div>
+                <Paperclip className="size-4 text-slate-400" />
+              </div>
+
+              <div className="h-80 space-y-3 overflow-y-auto bg-gradient-to-b from-indigo-50/60 to-white p-5">
+                {generalMessages.length === 0 ? (
+                  <div className="grid h-full place-items-center text-center">
+                    <div className="max-w-sm">
+                      <span className="mx-auto grid size-14 place-items-center rounded-3xl bg-white text-indigo-600 shadow-lg shadow-indigo-100">
+                        <Sparkles className="size-6" />
+                      </span>
+                      <p className="mt-4 font-bold">What can I help you with?</p>
+                      <p className="mt-2 text-sm leading-6 text-slate-500">Start a conversation about any topic.</p>
+                    </div>
+                  </div>
+                ) : (
+                  generalMessages.map((message) => (
+                    <div
+                      key={message.id}
+                      className={`max-w-[82%] rounded-2xl px-4 py-3 text-sm leading-6 ${
+                        message.role === "user"
+                          ? "ml-auto bg-indigo-600 text-white"
+                          : "bg-white text-slate-700 shadow-sm"
+                      }`}
+                    >
+                      {message.text}
+                    </div>
+                  ))
+                )}
+                {isGeneralLoading && (
+                  <div className="flex items-center gap-2 text-sm text-slate-500">
+                    <span className="size-2 animate-pulse rounded-full bg-indigo-500" />
+                    Thinking…
+                  </div>
+                )}
+                {generalError && (
+                  <p role="alert" className="rounded-xl bg-red-50 px-4 py-3 text-sm text-red-700">
+                    {generalError}
+                  </p>
+                )}
+              </div>
+
+              <form
+                className="border-t border-indigo-100 p-4"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void submitGeneralQuestion();
+                }}
+              >
+                <div className="flex items-center gap-3 rounded-2xl border border-indigo-100 bg-indigo-50/40 p-2 focus-within:border-indigo-400 focus-within:ring-4 focus-within:ring-indigo-100">
+                  <input
+                    value={generalQuestion}
+                    onChange={(event) => setGeneralQuestion(event.target.value)}
+                    placeholder="Ask a general question…"
+                    disabled={isGeneralLoading}
+                    className="min-w-0 flex-1 bg-transparent px-3 text-sm outline-none placeholder:text-slate-400"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!generalQuestion.trim() || isGeneralLoading}
+                    className="grid size-10 shrink-0 place-items-center rounded-xl bg-indigo-600 text-white shadow-lg shadow-indigo-200 disabled:opacity-40"
+                    aria-label="Send general question"
+                  >
+                    <Send className="size-4" />
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="features" className="mx-auto max-w-[1440px] px-5 py-20 sm:px-8">
+        <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+          {[
+            ["Upload", "Drop in PDFs up to 25 MB and keep your documents organized."],
+            ["View", "Read the selected PDF beside the conversation in a focused workspace."],
+            ["Chat", "Ask document-specific or general questions with a clean AI interface."],
+          ].map(([title, description], index) => (
+            <div
+              key={title}
+              className={`rounded-3xl border p-7 ${
+                index === 1
+                  ? "border-indigo-200 bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-xl shadow-indigo-200"
+                  : "border-indigo-100 bg-white text-slate-900"
+              }`}
+            >
+              <span className={`grid size-11 place-items-center rounded-2xl ${index === 1 ? "bg-white/15" : "bg-indigo-50 text-indigo-600"}`}>
+                {index === 0 ? <UploadCloud className="size-5" /> : index === 1 ? <FileText className="size-5" /> : <MessageCircle className="size-5" />}
+              </span>
+              <h3 className="mt-5 text-lg font-bold">{title}</h3>
+              <p className={`mt-2 text-sm leading-6 ${index === 1 ? "text-indigo-100" : "text-slate-600"}`}>{description}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+    </main>
+  );
+}
