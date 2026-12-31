@@ -38,6 +38,7 @@ jobs:
       - name: Build
         working-directory: frontend
         env:
+          GITHUB_PAGES: "true"
           NEXT_PUBLIC_API_URL: ${{ vars.NEXT_PUBLIC_API_URL }}
         run: npm run build
 

@@ -1,9 +1,12 @@
 import type { NextConfig } from "next";
 
+const isGitHubPages = process.env.GITHUB_PAGES === "true";
+const basePath = isGitHubPages ? "/AI-PDF-Intelligence-System-" : "";
+
 const nextConfig: NextConfig = {
   output: "export",
-  basePath: "/AI-PDF-Intelligence-System-",
-  assetPrefix: "/AI-PDF-Intelligence-System-",
+  basePath,
+  assetPrefix: basePath,
   trailingSlash: true,
   turbopack: {
     rules: {
