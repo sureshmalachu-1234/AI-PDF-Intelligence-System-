@@ -1,10 +1,13 @@
 import os
 import re
+import hashlib
+import secrets
+from datetime import datetime, timedelta
 from contextlib import asynccontextmanager
 from pathlib import Path
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, File, HTTPException, UploadFile, status
+from fastapi import Depends, FastAPI, File, HTTPException, UploadFile, status, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -12,13 +15,18 @@ import httpx
 from pypdf import PdfReader
 
 from .database import Base, engine, get_db
-from .models import ChatMessage, Document, DocumentChunk
+from .models import AuthLog, AuthSession, ChatMessage, Document, DocumentChunk, User
 from .schemas import (
     ChatMessageCreate,
     ChatMessageResponse,
     DocumentChatRequest,
     DocumentChatResponse,
     DocumentResponse,
+    AuthLogResponse,
+    AuthResponse,
+    AuthUserResponse,
+    LoginRequest,
+    RegisterRequest,
 )
 
 
@@ -28,6 +36,48 @@ OLLAMA_URL = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:3b")
 CHUNK_SIZE = 1800
 CHUNK_OVERLAP = 250
+SESSION_DAYS = 7
+
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 100_000)
+    return f"{salt}${digest.hex()}"
+
+
+def verify_password(password: str, password_hash: str) -> bool:
+    try:
+        salt, digest = password_hash.split("$", 1)
+        candidate = hashlib.pbkdf2_hmac(
+            "sha256", password.encode(), salt.encode(), 100_000
+        ).hex()
+        return secrets.compare_digest(candidate, digest)
+    except (ValueError, AttributeError):
+        return False
+
+
+def get_client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def log_auth_event(
+    db: Session,
+    email: str,
+    event: str,
+    request: Request,
+    user_id: str | None = None,
+) -> None:
+    db.add(
+        AuthLog(
+            user_id=user_id,
+            email=email.lower(),
+            event=event,
+            ip_address=get_client_ip(request),
+        )
+    )
 
 
 def extract_pdf_text(file_path: Path) -> str:
@@ -95,7 +145,10 @@ app = FastAPI(
 
 cors_origins = [
     origin.strip()
-    for origin in os.getenv("CORS_ORIGINS", "http://localhost:3000").split(",")
+    for origin in os.getenv(
+        "CORS_ORIGINS",
+        "http://localhost:3000,http://127.0.0.1:3000",
+    ).split(",")
     if origin.strip()
 ]
 app.add_middleware(
@@ -110,6 +163,112 @@ app.add_middleware(
 @app.get("/health")
 def health():
     return {"status": "ok", "database": "sqlite"}
+
+
+@app.post("/api/auth/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
+def register(request: RegisterRequest, http_request: Request, db: Session = Depends(get_db)):
+    email = request.email.strip().lower()
+    if "@" not in email or "." not in email.rsplit("@", 1)[-1]:
+        raise HTTPException(status_code=400, detail="Enter a valid email address.")
+    if db.scalar(select(User).where(User.email == email)):
+        log_auth_event(db, email, "register_failed", http_request)
+        db.commit()
+        raise HTTPException(status_code=409, detail="An account with this email already exists.")
+
+    user = User(
+        name=request.name.strip(),
+        email=email,
+        password_hash=hash_password(request.password),
+        role="User",
+    )
+    db.add(user)
+    db.flush()
+
+    token = secrets.token_urlsafe(32)
+    expires_at = datetime.utcnow() + timedelta(days=SESSION_DAYS)
+    db.add(AuthSession(id=token, user_id=user.id, expires_at=expires_at))
+    log_auth_event(db, email, "register_success", http_request, user.id)
+    db.commit()
+    db.refresh(user)
+    return AuthResponse(
+        token=token,
+        expires_at=expires_at,
+        user=AuthUserResponse.model_validate(user),
+    )
+
+
+@app.post("/api/auth/login", response_model=AuthResponse)
+def login(request: LoginRequest, http_request: Request, db: Session = Depends(get_db)):
+    email = request.email.strip().lower()
+    user = db.scalar(select(User).where(User.email == email))
+    if user is None or not verify_password(request.password, user.password_hash):
+        log_auth_event(db, email, "login_failed", http_request)
+        db.commit()
+        raise HTTPException(status_code=401, detail="Invalid email or password.")
+
+    token = secrets.token_urlsafe(32)
+    expires_at = datetime.utcnow() + timedelta(days=SESSION_DAYS)
+    db.add(AuthSession(id=token, user_id=user.id, expires_at=expires_at))
+    log_auth_event(db, email, "login_success", http_request, user.id)
+    db.commit()
+    return AuthResponse(
+        token=token,
+        expires_at=expires_at,
+        user=AuthUserResponse.model_validate(user),
+    )
+
+
+def get_current_user(
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+) -> User:
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="Authentication required.")
+
+    token = authorization.split(" ", 1)[1].strip()
+    session = db.get(AuthSession, token)
+    if session is None or session.expires_at <= datetime.utcnow():
+        raise HTTPException(status_code=401, detail="Session expired.")
+    user = db.get(User, session.user_id)
+    if user is None:
+        raise HTTPException(status_code=401, detail="Authentication required.")
+    return user
+
+
+@app.get("/api/auth/me", response_model=AuthUserResponse)
+def auth_me(user: User = Depends(get_current_user)):
+    return user
+
+
+@app.post("/api/auth/logout", status_code=status.HTTP_204_NO_CONTENT)
+def logout(
+    http_request: Request,
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+):
+    token = authorization.split(" ", 1)[1].strip() if authorization and authorization.lower().startswith("bearer ") else ""
+    session = db.get(AuthSession, token) if token else None
+    if session:
+        user = db.get(User, session.user_id)
+        if user:
+            log_auth_event(db, user.email, "logout", http_request, user.id)
+        db.delete(session)
+        db.commit()
+    return None
+
+
+@app.get("/api/auth/logs", response_model=list[AuthLogResponse])
+def auth_logs(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    logs = db.scalars(
+        select(AuthLog)
+        .where(AuthLog.user_id == user.id)
+        .order_by(AuthLog.created_at.desc())
+        .limit(50)
+    ).all()
+    return logs
 
 
 @app.post(

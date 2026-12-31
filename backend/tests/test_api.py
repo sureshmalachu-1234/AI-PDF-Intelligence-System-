@@ -115,3 +115,30 @@ def test_document_chat_calls_ollama_and_saves_history(
     messages = client.get(f"/api/documents/{document_id}/messages")
     assert messages.status_code == 200
     assert [message["role"] for message in messages.json()] == ["user", "assistant"]
+
+
+def test_register_login_session_logout_and_logs(client: TestClient):
+    registered = client.post(
+        "/api/auth/register",
+        json={
+            "name": "Alex Morgan",
+            "email": "alex@example.com",
+            "password": "secure123",
+        },
+    )
+    assert registered.status_code == 201
+    session = registered.json()
+    assert session["user"]["email"] == "alex@example.com"
+
+    headers = {"Authorization": f"Bearer {session['token']}"}
+    me = client.get("/api/auth/me", headers=headers)
+    assert me.status_code == 200
+    assert me.json()["name"] == "Alex Morgan"
+
+    logs = client.get("/api/auth/logs", headers=headers)
+    assert logs.status_code == 200
+    assert logs.json()[0]["event"] == "register_success"
+
+    logged_out = client.post("/api/auth/logout", headers=headers)
+    assert logged_out.status_code == 204
+    assert client.get("/api/auth/me", headers=headers).status_code == 401

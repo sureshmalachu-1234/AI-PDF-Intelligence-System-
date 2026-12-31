@@ -6,6 +6,12 @@ import {
   Bot,
   Eye,
   FileText,
+  LockKeyhole,
+  LogOut,
+  LayoutDashboard,
+  Library,
+  Search,
+  Settings,
   Menu,
   MessageCircle,
   Paperclip,
@@ -15,7 +21,7 @@ import {
   UploadCloud,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 type ChatMessage = {
   id: string;
@@ -36,6 +42,14 @@ const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8000";
 const databaseName = "pdf-intelligence-library";
 const pdfStoreName = "documents";
 const chatStoreName = "chats";
+const sessionStoreName = "pdf-intelligence-session";
+
+type AuthUser = {
+  id: string;
+  name: string;
+  email: string;
+  role: "Administrator" | "User";
+};
 
 const openLibraryDatabase = () =>
   new Promise<IDBDatabase>((resolve, reject) => {
@@ -170,6 +184,14 @@ function RichText({ text }: { text: string }) {
 }
 
 export default function Home() {
+  const [loginEmail, setLoginEmail] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
+  const [registerName, setRegisterName] = useState("");
+  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const [isAuthLoading, setIsAuthLoading] = useState(false);
+  const [loginError, setLoginError] = useState("");
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+  const [isSessionLoaded, setIsSessionLoaded] = useState(false);
   const [uploadedPdfs, setUploadedPdfs] = useState<UploadedPdf[]>([]);
   const [selectedPdfId, setSelectedPdfId] = useState("");
   const [pdfMessages, setPdfMessages] = useState<Record<string, ChatMessage[]>>({});
@@ -190,6 +212,32 @@ export default function Home() {
   useEffect(() => {
     pdfsRef.current = uploadedPdfs;
   }, [uploadedPdfs]);
+
+  useEffect(() => {
+    try {
+      const savedSession = window.localStorage.getItem(sessionStoreName);
+      if (savedSession) {
+        const parsed = JSON.parse(savedSession) as { token: string; user: AuthUser };
+        fetch(`${apiUrl}/api/auth/me`, {
+          headers: { Authorization: `Bearer ${parsed.token}` },
+        }).then(async (response) => {
+          if (!response.ok) {
+            window.localStorage.removeItem(sessionStoreName);
+            setCurrentUser(null);
+            return;
+          }
+          setCurrentUser(await response.json());
+        }).catch(() => {
+          window.localStorage.removeItem(sessionStoreName);
+          setCurrentUser(null);
+        });
+      }
+    } catch {
+      window.localStorage.removeItem(sessionStoreName);
+    } finally {
+      setIsSessionLoaded(true);
+    }
+  }, []);
 
   useEffect(() => {
     const restoreLibrary = async () => {
@@ -417,12 +465,251 @@ export default function Home() {
       ? `${Math.max(1, Math.round(bytes / 1024))} KB`
       : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 
+  const submitAuth = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setLoginError("");
+    setIsAuthLoading(true);
+    try {
+      const endpoint = authMode === "register" ? "/api/auth/register" : "/api/auth/login";
+      const body =
+        authMode === "register"
+          ? { name: registerName, email: loginEmail, password: loginPassword }
+          : { email: loginEmail, password: loginPassword };
+      const response = await fetch(`${apiUrl}${endpoint}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail ?? "Authentication failed.");
+      window.localStorage.setItem(
+        sessionStoreName,
+        JSON.stringify({ token: data.token, expiresAt: data.expires_at, user: data.user })
+      );
+      setCurrentUser(data.user);
+    } catch (error) {
+      setLoginError(error instanceof Error ? error.message : "Authentication failed.");
+    } finally {
+      setIsAuthLoading(false);
+    }
+  };
+
+  const logout = async () => {
+    try {
+      const savedSession = window.localStorage.getItem(sessionStoreName);
+      if (savedSession) {
+        const parsed = JSON.parse(savedSession) as { token: string };
+        await fetch(`${apiUrl}/api/auth/logout`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${parsed.token}` },
+        });
+      }
+    } finally {
+      window.localStorage.removeItem(sessionStoreName);
+      setCurrentUser(null);
+      setLoginEmail("");
+      setLoginPassword("");
+      setRegisterName("");
+      setLoginError("");
+    }
+  };
+
   const currentPdfMessages = selectedPdf
     ? pdfMessages[selectedPdf.id] ?? []
     : [];
 
+  if (!isSessionLoaded) {
+    return (
+      <main className="grid min-h-screen place-items-center bg-[#f4f7ff]">
+        <span className="size-8 animate-spin rounded-full border-4 border-indigo-100 border-t-indigo-600" />
+      </main>
+    );
+  }
+
+  if (!currentUser) {
+    return (
+      <main className="relative grid min-h-screen place-items-center overflow-hidden bg-[#edf2ff] px-5 py-10 text-slate-950">
+        <div className="absolute left-[-10%] top-[-20%] size-[420px] rounded-full bg-indigo-300/35 blur-3xl" />
+        <div className="absolute bottom-[-20%] right-[-10%] size-[420px] rounded-full bg-violet-300/30 blur-3xl" />
+
+        <div className="relative grid w-full max-w-5xl overflow-hidden rounded-[32px] border border-white/80 bg-white shadow-2xl shadow-indigo-950/15 lg:grid-cols-[1.05fr_0.95fr]">
+          <section className="hidden min-h-[620px] flex-col justify-between bg-gradient-to-br from-indigo-700 via-indigo-600 to-violet-600 p-12 text-white lg:flex">
+            <div className="flex items-center gap-3">
+              <span className="grid size-11 place-items-center rounded-2xl bg-white/15 ring-1 ring-white/20">
+                <Sparkles className="size-5" />
+              </span>
+              <span className="font-bold">PDF Intelligence</span>
+            </div>
+            <div>
+              <p className="text-xs font-bold uppercase tracking-[0.24em] text-indigo-200">Welcome back</p>
+              <h1 className="mt-5 max-w-md text-5xl font-bold leading-[1.08] tracking-tight">
+                Your documents, understood.
+              </h1>
+              <p className="mt-5 max-w-md text-sm leading-7 text-indigo-100">
+                Upload PDFs, search your library, and ask clear questions with your local AI assistant.
+              </p>
+            </div>
+            <div className="flex items-center gap-3 text-xs text-indigo-100">
+              <LockKeyhole className="size-4" />
+              Accounts and sessions are saved in the SQLite database
+            </div>
+          </section>
+
+          <section className="flex min-h-[620px] flex-col justify-center px-6 py-10 sm:px-12">
+            <div className="mx-auto w-full max-w-sm">
+              <span className="mx-auto grid size-12 place-items-center rounded-2xl bg-indigo-600 text-white shadow-lg shadow-indigo-200 lg:hidden">
+                <Sparkles className="size-5" />
+              </span>
+              <p className="mt-6 text-xs font-bold uppercase tracking-[0.18em] text-indigo-500">
+                {authMode === "login" ? "Secure sign in" : "Create account"}
+              </p>
+              <h2 className="mt-3 text-3xl font-bold tracking-tight">
+                {authMode === "login" ? "Welcome back" : "Join the workspace"}
+              </h2>
+              <p className="mt-2 text-sm text-slate-500">
+                {authMode === "login"
+                  ? "Sign in to open your PDF workspace."
+                  : "Register to create your secure PDF workspace."}
+              </p>
+
+              <form onSubmit={submitAuth} className="mt-8 space-y-5">
+                {authMode === "register" && (
+                  <label className="block">
+                    <span className="mb-2 block text-sm font-semibold text-slate-700">Full name</span>
+                    <input
+                      type="text"
+                      value={registerName}
+                      onChange={(event) => setRegisterName(event.target.value)}
+                      placeholder="Alex Morgan"
+                      autoComplete="name"
+                      required
+                      minLength={2}
+                      className="h-12 w-full rounded-xl border border-slate-200 bg-white px-4 text-sm outline-none transition placeholder:text-slate-400 focus:border-indigo-400 focus:ring-4 focus:ring-indigo-100"
+                    />
+                  </label>
+                )}
+                <label className="block">
+                  <span className="mb-2 block text-sm font-semibold text-slate-700">Email address</span>
+                  <input
+                    type="email"
+                    value={loginEmail}
+                    onChange={(event) => setLoginEmail(event.target.value)}
+                    placeholder="you@pdf.ai"
+                    autoComplete="email"
+                    required
+                    className="h-12 w-full rounded-xl border border-slate-200 bg-white px-4 text-sm outline-none transition placeholder:text-slate-400 focus:border-indigo-400 focus:ring-4 focus:ring-indigo-100"
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-2 block text-sm font-semibold text-slate-700">Password</span>
+                  <input
+                    type="password"
+                    value={loginPassword}
+                    onChange={(event) => setLoginPassword(event.target.value)}
+                    placeholder="Enter your password"
+                    autoComplete="current-password"
+                    required
+                    minLength={authMode === "register" ? 8 : 1}
+                    className="h-12 w-full rounded-xl border border-slate-200 bg-white px-4 text-sm outline-none transition placeholder:text-slate-400 focus:border-indigo-400 focus:ring-4 focus:ring-indigo-100"
+                  />
+                </label>
+
+                {loginError && (
+                  <p role="alert" className="rounded-xl border border-red-100 bg-red-50 px-4 py-3 text-sm text-red-600">
+                    {loginError}
+                  </p>
+                )}
+
+                <Button
+                  type="submit"
+                  disabled={isAuthLoading}
+                  className="h-12 w-full rounded-xl bg-indigo-600 text-white shadow-lg shadow-indigo-200 hover:bg-indigo-700"
+                >
+                  {isAuthLoading
+                    ? "Please wait..."
+                    : authMode === "login"
+                      ? "Sign in"
+                      : "Create account"}
+                  <ArrowRight className="size-4" />
+                </Button>
+              </form>
+              <p className="mt-6 text-center text-sm text-slate-500">
+                {authMode === "login" ? "New to PDF Intelligence?" : "Already have an account?"}{" "}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode(authMode === "login" ? "register" : "login");
+                    setLoginError("");
+                  }}
+                  className="font-bold text-indigo-600 hover:text-indigo-700"
+                >
+                  {authMode === "login" ? "Create an account" : "Sign in"}
+                </button>
+              </p>
+            </div>
+          </section>
+        </div>
+      </main>
+    );
+  }
+
   return (
-    <main className="min-h-screen bg-[#f4f7ff] text-slate-950">
+    <div className="min-h-screen bg-[#f4f7ff] text-slate-950 lg:flex">
+      <aside className="hidden h-screen w-64 shrink-0 flex-col border-r border-indigo-100 bg-white px-5 py-6 lg:flex lg:sticky lg:top-0">
+        <a href="#" className="flex items-center gap-3 px-2">
+          <span className="grid size-10 place-items-center rounded-2xl bg-gradient-to-br from-indigo-600 to-violet-500 text-white shadow-lg shadow-indigo-200">
+            <Sparkles className="size-5" />
+          </span>
+          <span>
+            <span className="block text-sm font-bold">PDF Intelligence</span>
+            <span className="block text-[9px] font-bold uppercase tracking-[0.18em] text-indigo-500">AI workspace</span>
+          </span>
+        </a>
+
+        <nav className="mt-10 space-y-2">
+          {[
+            { label: "Overview", icon: LayoutDashboard, href: "#", active: true },
+            { label: "Workspace", icon: FileText, href: "#workspace" },
+            { label: "Library", icon: Library, href: "#library" },
+            { label: "General chat", icon: MessageCircle, href: "#general-chat" },
+          ].map((item) => (
+            <a
+              key={item.label}
+              href={item.href}
+              className={`flex items-center gap-3 rounded-xl px-3 py-3 text-sm font-semibold transition ${
+                item.active
+                  ? "bg-indigo-600 text-white shadow-lg shadow-indigo-200"
+                  : "text-slate-600 hover:bg-indigo-50 hover:text-indigo-700"
+              }`}
+            >
+              <item.icon className="size-4" />
+              {item.label}
+            </a>
+          ))}
+        </nav>
+
+        <div className="mt-auto rounded-2xl border border-indigo-100 bg-indigo-50/70 p-4">
+          <div className="flex items-center gap-3">
+            <span className="grid size-9 place-items-center rounded-xl bg-white text-sm font-bold text-indigo-600 shadow-sm">
+              {currentUser.name.charAt(0).toUpperCase()}
+            </span>
+            <div className="min-w-0">
+              <p className="truncate text-xs font-bold">{currentUser.name}</p>
+              <p className="text-[10px] text-slate-500">{currentUser.role}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={logout}
+            className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl border border-indigo-100 bg-white py-2 text-xs font-bold text-slate-600 transition hover:border-red-200 hover:text-red-600"
+          >
+            <LogOut className="size-3.5" />
+            Log out
+          </button>
+        </div>
+      </aside>
+
+      <main className="min-w-0 flex-1">
       <header className="sticky top-0 z-40 border-b border-indigo-100/80 bg-white/85 backdrop-blur-xl">
         <div className="mx-auto flex h-18 max-w-[1440px] items-center justify-between px-5 sm:px-8">
           <a href="#" className="flex items-center gap-3">
@@ -445,13 +732,28 @@ export default function Home() {
           </nav>
 
           <div className="hidden md:block">
-            <Button
-              onClick={() => inputRef.current?.click()}
-              className="rounded-xl bg-indigo-600 px-5 text-white shadow-lg shadow-indigo-200 hover:bg-indigo-700"
-            >
-              <UploadCloud className="size-4" />
-              Upload PDF
-            </Button>
+            <div className="flex items-center gap-3">
+              <div className="hidden text-right xl:block">
+                <p className="text-xs font-bold text-slate-700">{currentUser.name}</p>
+                <p className="text-[10px] text-slate-400">{currentUser.role}</p>
+              </div>
+              <Button
+                onClick={() => inputRef.current?.click()}
+                className="rounded-xl bg-indigo-600 px-5 text-white shadow-lg shadow-indigo-200 hover:bg-indigo-700"
+              >
+                <UploadCloud className="size-4" />
+                Upload PDF
+              </Button>
+              <button
+                type="button"
+                onClick={logout}
+                className="grid size-9 place-items-center rounded-xl border border-indigo-100 bg-white text-slate-500 transition hover:border-red-200 hover:text-red-600"
+                aria-label="Log out"
+                title="Log out"
+              >
+                <LogOut className="size-4" />
+              </button>
+            </div>
           </div>
 
           <button
@@ -471,6 +773,14 @@ export default function Home() {
               <a href="#library" onClick={() => setIsMenuOpen(false)}>Library</a>
               <a href="#general-chat" onClick={() => setIsMenuOpen(false)}>General chat</a>
               <a href="#features" onClick={() => setIsMenuOpen(false)}>Features</a>
+              <button
+                type="button"
+                onClick={logout}
+                className="mt-1 flex items-center gap-2 border-t border-indigo-100 pt-4 text-left text-red-600"
+              >
+                <LogOut className="size-4" />
+                Log out
+              </button>
             </div>
           </nav>
         )}
@@ -961,6 +1271,7 @@ export default function Home() {
           ))}
         </div>
       </section>
-    </main>
+      </main>
+    </div>
   );
 }
