@@ -39,7 +39,32 @@ type UploadedPdf = {
 
 const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8000";
 
-const databaseName = "pdf-intelligence-library";
+const getLibraryDatabaseName = () => {
+  try {
+    const savedSession = window.localStorage.getItem(sessionStoreName);
+    if (savedSession) {
+      const parsed = JSON.parse(savedSession) as { user?: AuthUser };
+      if (parsed.user?.id) return `pdf-intelligence-library-${parsed.user.id}`;
+    }
+  } catch {
+    return "pdf-intelligence-library-guest";
+  }
+  return "pdf-intelligence-library-guest";
+};
+const getSessionToken = () => {
+  try {
+    const savedSession = window.localStorage.getItem(sessionStoreName);
+    return savedSession
+      ? (JSON.parse(savedSession) as { token?: string }).token ?? ""
+      : "";
+  } catch {
+    return "";
+  }
+};
+const authHeaders = (): Record<string, string> => {
+  const token = getSessionToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+};
 const pdfStoreName = "documents";
 const chatStoreName = "chats";
 const sessionStoreName = "pdf-intelligence-session";
@@ -53,7 +78,7 @@ type AuthUser = {
 
 const openLibraryDatabase = () =>
   new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(databaseName, 1);
+    const request = indexedDB.open(getLibraryDatabaseName(), 1);
     request.onupgradeneeded = () => {
       const database = request.result;
       if (!database.objectStoreNames.contains(pdfStoreName)) {
@@ -300,6 +325,7 @@ export default function Home() {
       form.append("file", file);
       const response = await fetch(`${apiUrl}/api/documents`, {
         method: "POST",
+        headers: authHeaders(),
         body: form,
       });
       const data = await response.json();
@@ -338,6 +364,7 @@ export default function Home() {
     if (pdf?.backendId) {
       void fetch(`${apiUrl}/api/documents/${pdf.backendId}`, {
         method: "DELETE",
+        headers: authHeaders(),
       }).catch(() => undefined);
     }
   };
@@ -378,7 +405,10 @@ export default function Home() {
         `${apiUrl}/api/documents/${selectedPdf.backendId}/chat`,
         {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            ...authHeaders(),
+          },
           body: JSON.stringify({ question: text }),
         }
       );
@@ -646,6 +676,27 @@ export default function Home() {
                   {authMode === "login" ? "Create an account" : "Sign in"}
                 </button>
               </p>
+              {authMode === "login" && (
+                <div className="mt-5 grid grid-cols-2 gap-2">
+                  {[
+                    ["Admin", "admin@pdf.ai", "admin123"],
+                    ["Demo user", "user@pdf.ai", "user123"],
+                  ].map(([label, email, password]) => (
+                    <button
+                      key={email}
+                      type="button"
+                      onClick={() => {
+                        setLoginEmail(email);
+                        setLoginPassword(password);
+                        setLoginError("");
+                      }}
+                      className="rounded-xl border border-indigo-100 bg-indigo-50/60 px-3 py-2 text-xs font-bold text-indigo-700 transition hover:border-indigo-200 hover:bg-indigo-50"
+                    >
+                      Use {label}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           </section>
         </div>
@@ -786,41 +837,39 @@ export default function Home() {
         )}
       </header>
 
-      <section className="relative overflow-hidden">
-        <div className="absolute -left-32 top-12 size-80 rounded-full bg-indigo-200/40 blur-3xl" />
-        <div className="absolute right-0 top-0 size-96 rounded-full bg-cyan-200/30 blur-3xl" />
-        <div className="relative mx-auto max-w-[1440px] px-5 py-16 sm:px-8 lg:py-24">
-          <div className="mx-auto max-w-3xl text-center">
-            <div className="inline-flex items-center gap-2 rounded-full border border-indigo-200 bg-white/80 px-4 py-2 text-xs font-semibold text-indigo-700 shadow-sm">
-              <Sparkles className="size-3.5" />
-              Research at the speed of thought
-            </div>
-            <h1 className="mt-7 text-4xl font-bold tracking-[-0.04em] text-slate-950 sm:text-6xl">
-              Turn PDFs into
-              <span className="block bg-gradient-to-r from-indigo-600 via-violet-500 to-cyan-500 bg-clip-text text-transparent">
-                clear answers.
-              </span>
-            </h1>
-            <p className="mx-auto mt-6 max-w-2xl text-base leading-7 text-slate-600 sm:text-lg">
-              Upload a document, view it beside the conversation, and ask focused questions without leaving your workspace.
-            </p>
-            <div className="mt-8 flex flex-wrap justify-center gap-3">
-              <Button
-                onClick={() => inputRef.current?.click()}
-                className="h-11 rounded-xl bg-indigo-600 px-6 text-white shadow-xl shadow-indigo-200 hover:bg-indigo-700"
-              >
-                <UploadCloud className="size-4" />
-                Upload your PDF
-              </Button>
-              <a
-                href="#workspace"
-                className="inline-flex h-11 items-center gap-2 rounded-xl border border-indigo-200 bg-white px-6 text-sm font-semibold text-indigo-700 shadow-sm transition hover:border-indigo-300 hover:bg-indigo-50"
-              >
-                Open workspace
-                <ArrowRight className="size-4" />
-              </a>
-            </div>
+      <section className="mx-auto max-w-[1440px] px-5 py-8 sm:px-8">
+        <div className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <p className="text-xs font-bold uppercase tracking-[0.16em] text-indigo-500">Dashboard overview</p>
+            <h1 className="mt-2 text-3xl font-bold tracking-tight">Welcome back, {currentUser.name}</h1>
+            <p className="mt-2 text-sm text-slate-500">Manage documents and continue your AI conversations.</p>
           </div>
+          <Button
+            onClick={() => inputRef.current?.click()}
+            className="h-11 rounded-xl bg-indigo-600 px-5 text-white shadow-lg shadow-indigo-200 hover:bg-indigo-700"
+          >
+            <UploadCloud className="size-4" />
+            Upload PDF
+          </Button>
+        </div>
+        <div className="mt-6 grid gap-4 sm:grid-cols-3">
+          {[
+            { Icon: FileText, label: "Documents", value: uploadedPdfs.length, detail: "Saved in your library" },
+            { Icon: MessageCircle, label: "Conversations", value: Object.values(pdfMessages).reduce((total, messages) => total + messages.length, 0), detail: "Document chat messages" },
+            { Icon: Sparkles, label: "AI assistant", value: "Ready", detail: "Local model connected" },
+          ].map(({ Icon, label, value, detail }) => (
+            <article key={label} className="rounded-2xl border border-indigo-100 bg-white p-5 shadow-sm">
+              <div className="flex items-center justify-between">
+                <span className="grid size-10 place-items-center rounded-xl bg-indigo-50 text-indigo-600">
+                  <Icon className="size-4" />
+                </span>
+                <span className="size-2 rounded-full bg-emerald-500" />
+              </div>
+              <p className="mt-4 text-xs font-bold uppercase tracking-[0.12em] text-slate-400">{label}</p>
+              <p className="mt-1 text-2xl font-bold">{value}</p>
+              <p className="mt-1 text-xs text-slate-500">{detail}</p>
+            </article>
+          ))}
         </div>
       </section>
 

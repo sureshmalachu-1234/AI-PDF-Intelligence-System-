@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 import httpx
 from pypdf import PdfReader
 
-from .database import Base, engine, get_db
+from .database import Base, engine, get_db, SessionLocal
 from .models import AuthLog, AuthSession, ChatMessage, Document, DocumentChunk, User
 from .schemas import (
     ChatMessageCreate,
@@ -133,6 +133,32 @@ def retrieve_chunks(db: Session, document_id: str, question: str, limit: int = 5
 async def lifespan(_: FastAPI):
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     Base.metadata.create_all(bind=engine)
+    if engine.dialect.name == "sqlite":
+        with engine.begin() as connection:
+            columns = connection.exec_driver_sql("PRAGMA table_info(documents)").fetchall()
+            if not any(column[1] == "owner_user_id" for column in columns):
+                connection.exec_driver_sql(
+                    "ALTER TABLE documents ADD COLUMN owner_user_id VARCHAR(36)"
+                )
+    db = SessionLocal()
+    try:
+        demo_accounts = [
+            ("Admin User", "admin@pdf.ai", "admin123", "Administrator"),
+            ("Demo User", "user@pdf.ai", "user123", "User"),
+        ]
+        for name, email, password, role in demo_accounts:
+            if db.scalar(select(User).where(User.email == email)) is None:
+                db.add(
+                    User(
+                        name=name,
+                        email=email,
+                        password_hash=hash_password(password),
+                        role=role,
+                    )
+                )
+        db.commit()
+    finally:
+        db.close()
     yield
 
 
@@ -154,6 +180,7 @@ cors_origins = [
 app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins,
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -279,6 +306,7 @@ def auth_logs(
 async def upload_document(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
 ):
     if file.content_type != "application/pdf":
         raise HTTPException(
@@ -317,6 +345,7 @@ async def upload_document(
 
     document = Document(
         id=document_id,
+        owner_user_id=user.id,
         original_name=file.filename or "document.pdf",
         stored_name=stored_name,
         content_type="application/pdf",
@@ -351,24 +380,47 @@ async def upload_document(
 
 
 @app.get("/api/documents", response_model=list[DocumentResponse])
-def list_documents(db: Session = Depends(get_db)):
+def list_documents(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
     documents = db.scalars(
-        select(Document).order_by(Document.uploaded_at.desc())
+        select(Document)
+        .where(Document.owner_user_id == user.id)
+        .order_by(Document.uploaded_at.desc())
     ).all()
     return documents
 
 
 @app.get("/api/documents/{document_id}", response_model=DocumentResponse)
-def get_document(document_id: str, db: Session = Depends(get_db)):
-    document = db.get(Document, document_id)
+def get_document(
+    document_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    document = db.scalar(
+        select(Document).where(
+            Document.id == document_id,
+            Document.owner_user_id == user.id,
+        )
+    )
     if document is None:
         raise HTTPException(status_code=404, detail="Document not found.")
     return document
 
 
 @app.delete("/api/documents/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_document(document_id: str, db: Session = Depends(get_db)):
-    document = db.get(Document, document_id)
+def delete_document(
+    document_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    document = db.scalar(
+        select(Document).where(
+            Document.id == document_id,
+            Document.owner_user_id == user.id,
+        )
+    )
     if document is None:
         raise HTTPException(status_code=404, detail="Document not found.")
 
@@ -388,8 +440,15 @@ def create_chat_message(
     document_id: str,
     message: ChatMessageCreate,
     db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
 ):
-    if db.get(Document, document_id) is None:
+    document = db.scalar(
+        select(Document).where(
+            Document.id == document_id,
+            Document.owner_user_id == user.id,
+        )
+    )
+    if document is None:
         raise HTTPException(status_code=404, detail="Document not found.")
 
     chat_message = ChatMessage(
@@ -407,8 +466,18 @@ def create_chat_message(
     "/api/documents/{document_id}/messages",
     response_model=list[ChatMessageResponse],
 )
-def list_chat_messages(document_id: str, db: Session = Depends(get_db)):
-    if db.get(Document, document_id) is None:
+def list_chat_messages(
+    document_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    document = db.scalar(
+        select(Document).where(
+            Document.id == document_id,
+            Document.owner_user_id == user.id,
+        )
+    )
+    if document is None:
         raise HTTPException(status_code=404, detail="Document not found.")
 
     messages = db.scalars(
@@ -427,8 +496,14 @@ def chat_with_document(
     document_id: str,
     request: DocumentChatRequest,
     db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
 ):
-    document = db.get(Document, document_id)
+    document = db.scalar(
+        select(Document).where(
+            Document.id == document_id,
+            Document.owner_user_id == user.id,
+        )
+    )
     if document is None:
         raise HTTPException(status_code=404, detail="Document not found.")
 

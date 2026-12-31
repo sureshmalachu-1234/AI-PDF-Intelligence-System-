@@ -30,6 +30,17 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr("app.main.UPLOAD_DIR", tmp_path)
     app.dependency_overrides[get_db] = override_get_db
     with TestClient(app) as test_client:
+        registered = test_client.post(
+            "/api/auth/register",
+            json={
+                "name": "Test User",
+                "email": "test@example.com",
+                "password": "secure123",
+            },
+        )
+        test_client.headers.update(
+            {"Authorization": f"Bearer {registered.json()['token']}"}
+        )
         yield test_client
     app.dependency_overrides.clear()
 
@@ -142,3 +153,30 @@ def test_register_login_session_logout_and_logs(client: TestClient):
     logged_out = client.post("/api/auth/logout", headers=headers)
     assert logged_out.status_code == 204
     assert client.get("/api/auth/me", headers=headers).status_code == 401
+
+
+def test_documents_are_isolated_by_user(client: TestClient):
+    upload = client.post(
+        "/api/documents",
+        files={"file": ("private.pdf", b"%PDF-1.7\nprivate", "application/pdf")},
+    )
+    assert upload.status_code == 201
+    document_id = upload.json()["id"]
+
+    second = client.post(
+        "/api/auth/register",
+        json={
+            "name": "Second User",
+            "email": "second@example.com",
+            "password": "secure123",
+        },
+        headers={},
+    )
+    second_token = second.json()["token"]
+    second_headers = {"Authorization": f"Bearer {second_token}"}
+
+    assert client.get("/api/documents", headers=second_headers).json() == []
+    assert client.get(
+        f"/api/documents/{document_id}",
+        headers=second_headers,
+    ).status_code == 404
